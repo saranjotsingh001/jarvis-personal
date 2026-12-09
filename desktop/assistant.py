@@ -1,0 +1,166 @@
+"""Single-user Windows companion. Run on the PC being controlled."""
+import intelligence
+import learning
+import http.cookiejar
+import json
+import os
+import re
+import secrets
+import subprocess
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import Request, build_opener, HTTPCookieProcessor
+
+ORIGIN = "http://127.0.0.1:8765"
+TOKEN = secrets.token_urlsafe(32)
+APPS = {"notepad": "notepad.exe", "calculator": "calc.exe", "explorer": "explorer.exe"}
+local = build_opener()
+studio = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
+lock = threading.Lock()
+studio_url = ""
+search_enabled = True
+
+
+def api(client, url, data=None, origin=None):
+    headers = {"Content-Type": "application/json"}
+    if origin:
+        headers["Origin"] = origin
+    body = json.dumps(data).encode() if data is not None else None
+    with client.open(Request(url, body, headers), timeout=120) as response:
+        return json.load(response)
+
+
+def task(prompt, allow_plan=True):
+    prompt = prompt.strip()
+    if prompt.lower() == "learning status":
+        return learning.status()
+    match = re.fullmatch(r"open (notepad|calculator|explorer)", prompt, re.I)
+    if match:
+        subprocess.Popen([os.path.join(os.environ['WINDIR'], 'explorer.exe' if match[1].lower() == 'explorer' else 'System32/' + APPS[match[1].lower()])])
+        return "Opened " + match[1]
+    match = re.fullmatch(r"(?:write|save) (.+?) (?:in|as|to) ([\w -]{1,70}\.txt)", prompt, re.I | re.S)
+    if match:
+        folder = Path.home() / "Jarvis Notes"
+        folder.mkdir(exist_ok=True)
+        path = folder / match[2]
+        with path.open("x", encoding="utf-8") as f:
+            f.write(match[1])
+        return str(path)
+    match = re.fullmatch(r"(?:make|create) (\d+) clips? from (https://\S+)", prompt, re.I)
+    if match or prompt.lower() == "list projects":
+        if not studio_url:
+            raise ValueError("Connect Clipswise first.")
+        if match:
+            result = api(studio, studio_url + "/api/jobs", {"count": int(match[1]), "url": match[2]}, studio_url)
+            return "Queued Clipswise project " + result["id"]
+        return json.dumps(api(studio, studio_url + "/api/jobs"), indent=2, ensure_ascii=False)
+    if prompt.lower() in {"volume up", "volume down", "mute volume", "play pause"}:
+        import ctypes
+        keycode = {"volume up":175, "volume down":174, "mute volume":173, "play pause":179}[prompt.lower()]
+        ctypes.windll.user32.keybd_event(keycode, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(keycode, 0, 2, 0)
+        return "Sent " + prompt
+    app = re.fullmatch(r"open (.{1,80})", prompt, re.I)
+    if app and os.name == "nt":
+        for variable in ("ProgramData", "APPDATA"):
+            folder = Path(os.environ[variable]) / "Microsoft/Windows/Start Menu/Programs"
+            for shortcut in folder.rglob("*.lnk"):
+                if shortcut.stem.casefold() == app[1].casefold():
+                    os.startfile(shortcut)
+                    return "Opened " + shortcut.stem
+    if allow_plan and (intelligence.key or prompt.lower().startswith("search google ")):
+        return intelligence.answer(prompt, search_enabled)
+    if not allow_plan:
+        raise ValueError("Unsupported action in plan")
+    base = os.environ.get("JARVIS_API", "http://127.0.0.1:8000/v1")
+    model = os.environ.get("JARVIS_MODEL") or api(local, base + "/models")["data"][0]["id"]
+    instruction = (
+        "For requested actions return only a JSON array of up to six commands. "
+        "Commands supported: Open calculator, Open notepad, Open explorer, "
+        "Write CONTENT as NAME.txt, List projects, Make N clips from HTTPS_URL. "
+        "Use only URLs supplied by the user. For questions or unsupported tasks "
+        "give a plain text answer. Never claim to have performed an action."
+    )
+    instruction += "\n" + learning.guidance(prompt, model)
+    result = api(local, base + "/chat/completions", {"model":model, "messages":[
+        {"role":"system","content":instruction}, {"role":"user","content":prompt}
+    ], "stream":False})
+    reply = result["choices"][0]["message"]["content"].strip()
+    try:
+        actions = json.loads(reply)
+    except ValueError:
+        return reply
+    if not isinstance(actions, list) or not 1 <= len(actions) <= 6:
+        return reply
+    completed = []
+    for action in actions:
+        try:
+            if not isinstance(action, str) or any(url not in prompt.split() for url in re.findall(r"https://\S+", action)):
+                raise ValueError("Use the exact video URL in your prompt.")
+            completed.append(task(action, allow_plan=False))
+        except Exception as error:
+            completed.append("Stopped: " + str(error))
+            break
+    return "\n".join(completed)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, code, body, mime="text/plain"):
+        self.send_response(code)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def do_GET(self):
+        if self.headers.get("Host") != "127.0.0.1:8765" or self.path != "/":
+            return self.reply(404, "Unknown page")
+        self.reply(200, Path(__file__).with_name("index.html").read_text(encoding="utf-8").replace("__TOKEN__", TOKEN), "text/html")
+
+    def do_POST(self):
+        global studio_url, search_enabled
+        if self.headers.get("Origin") != ORIGIN or self.headers.get("X-Jarvis") != TOKEN:
+            return self.reply(403, "Local console required")
+        try:
+            size = int(self.headers["Content-Length"])
+            if not 0 < size <= 32768:
+                return self.reply(413, "Request too large")
+            data = json.loads(self.rfile.read(size))
+            with lock:
+                if self.path == "/learn":
+                    learning.remember(data["prompt"], data["correction"])
+                    result = "Correction saved for similar local-model prompts."
+                elif self.path == "/settings":
+                    if data.get("key"):
+                        intelligence.key = data["key"].strip()
+                        intelligence.history.clear()
+                    search_enabled = bool(data.get("search", True))
+                    result = "AI settings applied for this session."
+                elif self.path == "/connect":
+                    url = urlsplit(data["url"].strip())
+                    if url.scheme != "https" or not url.hostname or url.username or url.password or url.path.strip("/") or url.query or url.fragment:
+                        raise ValueError("Enter the HTTPS homepage of your Clipswise site.")
+                    origin = "https://" + url.netloc
+                    client = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
+                    api(client, origin + "/api/account/login", {"email":data["email"], "password":data["password"]}, origin)
+                    global studio
+                    studio, studio_url = client, origin
+                    result = "Connected to Clipswise"
+                elif self.path == "/run":
+                    result = task(data["prompt"])
+                else:
+                    return self.reply(404, "Unknown action")
+            self.reply(200, result)
+        except Exception as error:
+            self.reply(400, str(error))
+
+
+if __name__ == "__main__":
+    server = ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
+    threading.Thread(target=learning.monitor,args=(api,local),daemon=True).start()
+    webbrowser.open(ORIGIN)
+    server.serve_forever()
