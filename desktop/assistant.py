@@ -14,10 +14,12 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from urllib.error import URLError, HTTPError
 from urllib.request import Request, build_opener, HTTPCookieProcessor
 
 ORIGIN = "http://127.0.0.1:8766"
 TOKEN = secrets.token_urlsafe(32)
+PAGE = Path(__file__).with_name("index.html").read_text(encoding="utf-8")
 APPS = {"notepad": "notepad.exe", "calculator": "calc.exe", "explorer": "explorer.exe"}
 local = build_opener()
 studio = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -53,6 +55,8 @@ def open_app(name):
     aliases = {"calander":"calendar", "calender":"calendar", "file explorer":"explorer",
                "chrome":"google chrome", "edge":"microsoft edge"}
     name = aliases.get(name, name)
+    if name == "calendar":
+        return "Jarvis Calendar"
     if name in APPS:
         root = Path(os.environ["WINDIR"])
         path = root / APPS[name] if name == "explorer" else root / "System32" / APPS[name]
@@ -75,9 +79,6 @@ def open_app(name):
             subprocess.Popen([str(Path(os.environ["WINDIR"]) / "explorer.exe"),
                               "shell:AppsFolder" + chr(92) + item["AppID"]])
             return "Requested " + item["Name"]
-    if name == "calendar":
-        webbrowser.open(ORIGIN + "/calendar")
-        return "Opened the current month in Jarvis Calendar."
     matches = sorted({item["Name"] for item in apps if name in item["Name"].casefold()})
     if matches:
         return "Try the full app name: " + ", ".join(matches[:6])
@@ -85,7 +86,8 @@ def open_app(name):
 
 
 def task(prompt, allow_plan=True):
-    prompt = prompt.strip()
+    prompt = " ".join(prompt.split()).strip()
+    prompt = re.sub(r"^hey[, ]+jarvis[, ]+", "", prompt, flags=re.I)
     if prompt.lower() == "learning status":
         return learning.status()
     match = re.fullmatch(r"(?:write|save) (.+?) (?:in|as|to) ([\w -]{1,70}\.txt)", prompt, re.I | re.S)
@@ -154,12 +156,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Frame-Options", "SAMEORIGIN" if self.path == "/calendar" else "DENY")
         self.end_headers()
         self.wfile.write(body.encode())
 
     def do_GET(self):
-        if self.headers.get("Host") != "127.0.0.1:8766":
+        if self.headers.get("Host") != urlsplit(ORIGIN).netloc:
             return self.reply(404, "Unknown page")
         if self.path == "/calendar":
             today = date.today()
@@ -167,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "<!doctype html><title>Jarvis Calendar</title><style>body{font:1.4rem system-ui;background:#101917;color:white}table{margin:12vh auto;text-align:center}td,th{padding:.5em}</style>" + month, "text/html")
         if self.path != "/":
             return self.reply(404, "Unknown page")
-        self.reply(200, Path(__file__).with_name("index.html").read_text(encoding="utf-8").replace("__TOKEN__", TOKEN), "text/html")
+        self.reply(200, PAGE.replace("__TOKEN__", TOKEN), "text/html")
 
     def do_POST(self):
         global studio_url, search_enabled
@@ -203,12 +205,21 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     return self.reply(404, "Unknown action")
             self.reply(200, result)
+        except HTTPError as error:
+            self.reply(400, f"The service returned HTTP {error.code}.")
+        except URLError:
+            self.reply(503, "The requested service is offline. Calendar and desktop app commands still work locally.")
         except Exception as error:
             self.reply(400, str(error))
 
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer(("127.0.0.1", 8766), Handler)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", 8766), Handler)
+    except OSError:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    ORIGIN = f"http://127.0.0.1:{server.server_port}"
+    print("Jarvis Desktop - Calendar update | Open " + ORIGIN, flush=True)
     threading.Thread(target=learning.monitor,args=(api,local),daemon=True).start()
     webbrowser.open(ORIGIN)
     server.serve_forever()
