@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPCookieProcessor
 
-ORIGIN = "http://127.0.0.1:8765"
+ORIGIN = "http://127.0.0.1:8766"
 TOKEN = secrets.token_urlsafe(32)
 APPS = {"notepad": "notepad.exe", "calculator": "calc.exe", "explorer": "explorer.exe"}
 local = build_opener()
@@ -117,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def do_GET(self):
-        if self.headers.get("Host") != "127.0.0.1:8765" or self.path != "/":
+        if self.headers.get("Host") != "127.0.0.1:8766" or self.path != "/":
             return self.reply(404, "Unknown page")
         self.reply(200, Path(__file__).with_name("index.html").read_text(encoding="utf-8").replace("__TOKEN__", TOKEN), "text/html")
 
@@ -160,7 +160,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
+    server = ThreadingHTTPServer(("127.0.0.1", 8766), Handler)
     threading.Thread(target=learning.monitor,args=(api,local),daemon=True).start()
     webbrowser.open(ORIGIN)
     server.serve_forever()

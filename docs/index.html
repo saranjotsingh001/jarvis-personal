@@ -1,8 +1,8 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Jarvis · Personal assistant</title>
 <style>*{box-sizing:border-box}body{margin:0;background:#101917;color:#eaf5eb;font:17px/1.55 system-ui}main{max-width:740px;margin:auto;padding:8vh 22px}h1{font-size:3.2rem;margin:0}p,small{color:#b6c9bd}form,article{margin:1.4rem 0}textarea{width:100%;font:inherit;color:inherit;background:#1b2925;padding:16px;border:1px solid #577468;border-radius:12px}button,a{font:inherit;color:#afe6c9}button{border:0;background:#aeeac8;color:#122820;padding:10px 20px;border-radius:8px;cursor:pointer}button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}footer{border-top:1px solid #476357;padding-top:18px}</style>
 <main><h1>Jarvis</h1><p>Ask a question or draft code. The first message downloads a small language model to this browser. A WebGPU-capable device is required.</p>
-<section id="chat" aria-live="polite"></section><form id="form"><textarea id="promptBox" required maxlength="4000" rows="3" aria-label="Message" placeholder="Ask Jarvis…"></textarea><button id="send">Send message</button> <small id="status" role="status"></small></form>
-<footer>For voice, learning and Windows controls, start the desktop companion. <a href="http://127.0.0.1:8765/" target="_blank" rel="noopener">Open desktop Jarvis</a> · <a href="https://github.com/saranjotsingh001/jarvis-personal/archive/refs/heads/main.zip">Download project</a></footer></main>
+<section id="chat" aria-live="polite"></section><form id="form"><textarea id="promptBox" required maxlength="4000" rows="3" aria-label="Message" placeholder="Ask Jarvis…"></textarea><button id="send">Send message</button> <button type="button" id="voice" hidden>Enable Hey Jarvis</button> <small id="listenStatus"></small> <small id="status" role="status"></small></form>
+<footer>For Windows controls, <a download href="Jarvis-Desktop.zip">download the Windows companion</a>, extract it, then run <b>Start-Jarvis.cmd</b>. <a href="http://127.0.0.1:8766/" target="_blank" rel="noopener">Open desktop Jarvis</a> · <a href="https://github.com/saranjotsingh001/jarvis-personal/archive/refs/heads/main.zip">Download full source</a></footer></main>
 <script type="module">
 const box=document.querySelector('#promptBox'),status=document.querySelector('#status'),send=document.querySelector('#send'),chat=document.querySelector('#chat');
 let engine;const history=[];
@@ -27,4 +27,25 @@ document.querySelector('#form').onsubmit=async event=>{
  history.push(input,{role:'assistant',content:answer});box.value='';status.textContent='Ready';
  }catch(e){status.textContent=e.message||'Could not load the model.'}finally{send.disabled=false}
 };
+const voice=document.querySelector('#voice'),listenStatus=document.querySelector('#listenStatus');
+const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(Speech){
+  const mic=new Speech();let enabled=false,armedUntil=0;
+  mic.continuous=true;mic.lang='en-IN';voice.hidden=false;
+  function stop(){enabled=false;armedUntil=0;voice.textContent='Enable Hey Jarvis';mic.abort()}
+  mic.onresult=e=>{
+    for(let i=e.resultIndex;i<e.results.length;i++){
+      if(!e.results[i].isFinal||send.disabled)continue;
+      const heard=e.results[i][0].transcript.trim(),wake=/^hey[, ]+jarvi[sz]\b[,.!? ]*/i;
+      if(!wake.test(heard)&&Date.now()>armedUntil)continue;
+      const command=heard.replace(wake,'').trim().replace(/[.!?]$/,'');
+      if(!command){armedUntil=Date.now()+8000;listenStatus.textContent='Listening for a task…';continue}
+      armedUntil=0;box.value=command;document.querySelector('#form').requestSubmit(send);
+      listenStatus.textContent='Listening for Hey Jarvis';break;
+    }
+  };
+  mic.onend=()=>{if(enabled)setTimeout(()=>{if(enabled)try{mic.start()}catch{}},500)};
+  mic.onerror=e=>{if(e.error!=='no-speech'&&e.error!=='aborted'){stop();listenStatus.textContent='Microphone: '+e.error}};
+  voice.onclick=()=>{if(enabled){stop();listenStatus.textContent='Listening off'}else{enabled=true;voice.textContent='Stop listening';listenStatus.textContent='Listening for Hey Jarvis';mic.start()}};
+}else{listenStatus.textContent='Voice unavailable in this browser. Try Chrome.'}
 </script></html>
