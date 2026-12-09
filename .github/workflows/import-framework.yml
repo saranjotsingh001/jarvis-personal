@@ -1,0 +1,27 @@
+name: Import original framework
+on:
+  push:
+    paths: ['.github/workflows/import-framework.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: open-jarvis/OpenJarvis
+          ref: 7eea87d17475d6078a6bea33a2e9fbc585961971
+          path: original-source
+          persist-credentials: false
+      - name: Preserve the complete upstream source and license
+        run: |
+          test ! -e framework || exit 0
+          mkdir framework
+          git -C original-source archive HEAD | tar -x -C framework
+          git add -f framework
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Vendor OpenJarvis at 7eea87d"
+          git pull --rebase origin main
+          git push origin HEAD:main
