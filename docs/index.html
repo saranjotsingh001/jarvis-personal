@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Jarvis · Personal assistant</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#101917;color:#eaf5eb;font:17px/1.55 system-ui}main{max-width:740px;margin:auto;padding:8vh 22px}h1{font-size:3.2rem;margin:0}p,small{color:#b6c9bd}form,article{margin:1.4rem 0}textarea{width:100%;font:inherit;color:inherit;background:#1b2925;padding:16px;border:1px solid #577468;border-radius:12px}button,a{font:inherit;color:#afe6c9}button{border:0;background:#aeeac8;color:#122820;padding:10px 20px;border-radius:8px;cursor:pointer}button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}footer{border-top:1px solid #476357;padding-top:18px}</style>
+<main><h1>Jarvis</h1><p>Ask a question or draft code. The first message downloads a small language model to this browser. A WebGPU-capable device is required.</p>
+<section id="chat" aria-live="polite"></section><form id="form"><textarea id="promptBox" required maxlength="4000" rows="3" aria-label="Message" placeholder="Ask Jarvis…"></textarea><button id="send">Send message</button> <small id="status" role="status"></small></form>
+<footer>For voice, learning and Windows controls, start the desktop companion. <a href="http://127.0.0.1:8765/" target="_blank" rel="noopener">Open desktop Jarvis</a> · <a href="https://github.com/saranjotsingh001/jarvis-personal/archive/refs/heads/main.zip">Download project</a></footer></main>
+<script type="module">
+const box=document.querySelector('#promptBox'),status=document.querySelector('#status'),send=document.querySelector('#send'),chat=document.querySelector('#chat');
+let engine;const history=[];
+document.querySelector('#form').onsubmit=async event=>{
+ event.preventDefault();const question=box.value.trim();if(!question||send.disabled)return;
+ send.disabled=true;
+ try{
+ if(!navigator.gpu)throw Error('WebGPU is unavailable. Try desktop Chrome or Edge with graphics acceleration enabled.');
+ if(!engine){
+ status.textContent='Loading model software…';
+ const lib=await import('https://esm.run/@mlc-ai/web-llm@0.2.79');
+ const models=lib.prebuiltAppConfig.model_list;
+ const found=models.find(m=>m.model_id.startsWith('Qwen2.5-0.5B-Instruct-q4f32'))||models.find(m=>m.model_id.includes('0.5B-Instruct'));
+ if(!found)throw Error('The browser model is unavailable.');
+ engine=await lib.CreateMLCEngine(found.model_id,{initProgressCallback:r=>status.textContent=r.text});
+ }
+ status.textContent='Generating…';
+ const input={role:'user',content:question};
+ const response=await engine.chat.completions.create({messages:[...history.slice(-4),input],max_tokens:512});
+ const answer=response.choices[0].message.content;
+ const heading=document.createElement('strong'),body=document.createElement('pre');heading.textContent=question;body.textContent=answer;chat.append(heading,body);
+ history.push(input,{role:'assistant',content:answer});box.value='';status.textContent='Ready';
+ }catch(e){status.textContent=e.message||'Could not load the model.'}finally{send.disabled=false}
+};
+</script></html>
