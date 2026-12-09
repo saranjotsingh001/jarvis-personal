@@ -1,4 +1,6 @@
 """Single-user Windows companion. Run on the PC being controlled."""
+import calendar
+from datetime import date
 import intelligence
 import learning
 import http.cookiejar
@@ -33,14 +35,59 @@ def api(client, url, data=None, origin=None):
         return json.load(response)
 
 
+def windows_apps():
+    # Enumerate registered apps with a fixed command. User input is never shell code.
+    system = Path(os.environ["WINDIR"]) / "System32"
+    command = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ConvertTo-Json -Compress -InputObject @(Get-StartApps | Select-Object Name,AppID)"
+    try:
+        result = subprocess.run([str(system / "WindowsPowerShell/v1.0/powershell.exe"),
+            "-NoProfile", "-NonInteractive", "-Command", command], capture_output=True,
+            text=True, encoding="utf-8-sig", timeout=8, check=True)
+        return json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+
+def open_app(name):
+    name = name.strip().casefold()
+    aliases = {"calander":"calendar", "calender":"calendar", "file explorer":"explorer",
+               "chrome":"google chrome", "edge":"microsoft edge"}
+    name = aliases.get(name, name)
+    if name in APPS:
+        root = Path(os.environ["WINDIR"])
+        path = root / APPS[name] if name == "explorer" else root / "System32" / APPS[name]
+        subprocess.Popen([str(path)])
+        return "Requested " + name
+    if name == "settings":
+        os.startfile("ms-settings:")
+        return "Requested Windows Settings"
+    for variable in ("ProgramData", "APPDATA"):
+        if variable not in os.environ:
+            continue
+        folder = Path(os.environ[variable]) / "Microsoft/Windows/Start Menu/Programs"
+        for shortcut in folder.rglob("*.lnk"):
+            if shortcut.stem.casefold() == name:
+                os.startfile(shortcut)
+                return "Requested " + shortcut.stem
+    apps = windows_apps()
+    for item in apps:
+        if item["Name"].casefold() == name:
+            subprocess.Popen([str(Path(os.environ["WINDIR"]) / "explorer.exe"),
+                              "shell:AppsFolder" + chr(92) + item["AppID"]])
+            return "Requested " + item["Name"]
+    if name == "calendar":
+        webbrowser.open(ORIGIN + "/calendar")
+        return "Opened the current month in Jarvis Calendar."
+    matches = sorted({item["Name"] for item in apps if name in item["Name"].casefold()})
+    if matches:
+        return "Try the full app name: " + ", ".join(matches[:6])
+    return "Could not find " + name + " in the Windows Start menu. Try its installed name."
+
+
 def task(prompt, allow_plan=True):
     prompt = prompt.strip()
     if prompt.lower() == "learning status":
         return learning.status()
-    match = re.fullmatch(r"open (notepad|calculator|explorer)", prompt, re.I)
-    if match:
-        subprocess.Popen([os.path.join(os.environ['WINDIR'], 'explorer.exe' if match[1].lower() == 'explorer' else 'System32/' + APPS[match[1].lower()])])
-        return "Opened " + match[1]
     match = re.fullmatch(r"(?:write|save) (.+?) (?:in|as|to) ([\w -]{1,70}\.txt)", prompt, re.I | re.S)
     if match:
         folder = Path.home() / "Jarvis Notes"
@@ -63,14 +110,9 @@ def task(prompt, allow_plan=True):
         ctypes.windll.user32.keybd_event(keycode, 0, 0, 0)
         ctypes.windll.user32.keybd_event(keycode, 0, 2, 0)
         return "Sent " + prompt
-    app = re.fullmatch(r"open (.{1,80})", prompt, re.I)
-    if app and os.name == "nt":
-        for variable in ("ProgramData", "APPDATA"):
-            folder = Path(os.environ[variable]) / "Microsoft/Windows/Start Menu/Programs"
-            for shortcut in folder.rglob("*.lnk"):
-                if shortcut.stem.casefold() == app[1].casefold():
-                    os.startfile(shortcut)
-                    return "Opened " + shortcut.stem
+    app = re.fullmatch(r"(?:please )?(?:open|launch|start) (?:the )?(.{1,100}?)\s*[.!?]?", prompt, re.I)
+    if app and not re.search(r"\s(?:and|then)\s", app[1], re.I):
+        return open_app(app[1])
     if allow_plan and (intelligence.key or prompt.lower().startswith("search google ")):
         return intelligence.answer(prompt, search_enabled)
     if not allow_plan:
@@ -117,7 +159,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def do_GET(self):
-        if self.headers.get("Host") != "127.0.0.1:8766" or self.path != "/":
+        if self.headers.get("Host") != "127.0.0.1:8766":
+            return self.reply(404, "Unknown page")
+        if self.path == "/calendar":
+            today = date.today()
+            month = calendar.HTMLCalendar().formatmonth(today.year, today.month)
+            return self.reply(200, "<!doctype html><title>Jarvis Calendar</title><style>body{font:1.4rem system-ui;background:#101917;color:white}table{margin:12vh auto;text-align:center}td,th{padding:.5em}</style>" + month, "text/html")
+        if self.path != "/":
             return self.reply(404, "Unknown page")
         self.reply(200, Path(__file__).with_name("index.html").read_text(encoding="utf-8").replace("__TOKEN__", TOKEN), "text/html")
 
