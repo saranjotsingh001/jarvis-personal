@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as folder:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel="chrome")
             page = browser.new_page()
-            page.add_init_script("window.SpeechRecognition=class {constructor(){window.testMic=this}start(){} abort(){}}")
+            page.add_init_script("window.SpeechRecognition=class {constructor(){window.testMic=this}start(){} abort(){} stop(){}}")
             page.goto(address)
             page.locator("#promptBox").fill("open calendar")
             page.get_by_text("Run task", exact=True).click()
@@ -30,6 +30,19 @@ with tempfile.TemporaryDirectory() as folder:
             expect(page.locator("#out")).to_contain_text("service is offline")
             page.locator("#voice").click()
             page.evaluate("testMic.onresult({resultIndex:0,results:[Object.assign([{transcript:'Hey Jarvis, open calendar.'}],{isFinal:true})]})")
+            expect(month).to_be_visible()
+            def speech(text):
+                page.evaluate("(text)=>testMic.onresult({resultIndex:0,results:[Object.assign([{transcript:text}],{isFinal:true})]})", text)
+            speech("key jarive open calendar")
+            expect(page.locator("#heardText")).to_contain_text("key jarive")
+            expect(page.locator("#promptBox")).to_have_value("open calendar")
+            expect(page.locator("#out")).to_have_text("Jarvis Calendar")
+            speech("unrelated conversation")
+            expect(page.locator("#listenStatus")).to_contain_text("Waiting for")
+            page.locator("#voice").click()
+            page.locator("#talk").click()
+            speech("open calender")
+            expect(page.locator("#promptBox")).to_have_value("open calender")
             expect(month).to_be_visible()
             browser.close()
     finally:

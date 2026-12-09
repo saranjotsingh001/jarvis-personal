@@ -1,8 +1,8 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Jarvis | Personal assistant</title>
 <style>*{box-sizing:border-box}body{background:#101718;color:#edf3f0;font:17px/1.6 system-ui;max-width:740px;margin:8vh auto;padding:24px}h1{font-size:46px;margin:0}input,textarea,button{font:inherit;border-radius:9px;padding:10px;margin:4px 0}input,textarea{width:100%;background:#1f2c2d;color:white;border:1px solid #59716a}button{background:#ace6ce;color:#122822;border:0;cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style>
-<h1>Jarvis</h1><small>Desktop · Calendar update</small><p>Open calendar · Open settings · Open calculator · Write Buy milk as Shopping.txt · Make 3 clips from https://… · List projects</p>
-<form id="commands"><textarea id="promptBox" aria-label="Your task" required rows="3" placeholder="What would you like to do?"></textarea><button>Run task</button> <button type="button" id="voice" hidden>Enable Hey Jarvis</button></form><pre id="out" role="status"></pre><iframe hidden id="monthView" title="Current month" style="width:100%;height:420px;border:0"></iframe>
-<small id="listenStatus"></small><details open><summary>AI setup</summary><form id="settings"><input name="key" type="password" placeholder="Gemini API key (session only)" aria-label="Gemini API key"><label><input name="search" style="width:auto" type="checkbox" checked> Use Google Search for current information</label> <button>Apply</button></form></details>
+<h1>Jarvis</h1><small>Desktop · Voice update</small><p>Open calendar · Open settings · Open calculator · Write Buy milk as Shopping.txt · Make 3 clips from https://… · List projects</p>
+<form id="commands"><textarea id="promptBox" aria-label="Your task" required rows="3" placeholder="What would you like to do?"></textarea><button>Run task</button> <button type="button" id="voice" hidden>Enable Hey Jarvis</button> <button id="talk" type="button" hidden>Speak one command</button></form><pre id="out" role="status"></pre><iframe hidden id="monthView" title="Current month" style="width:100%;height:420px;border:0"></iframe>
+<small id="listenStatus"></small><div id="heardText" role="status"></div><details open><summary>AI setup</summary><form id="settings"><input name="key" type="password" placeholder="Gemini API key (session only)" aria-label="Gemini API key"><label><input name="search" style="width:auto" type="checkbox" checked> Use Google Search for current information</label> <button>Apply</button></form></details>
 <details><summary>Teach Jarvis</summary><form id="teach"><label>Correction for the question in the task box<textarea name="correction" required></textarea></label><button>Remember correction</button></form><button id="check">Learning status</button></details><details><summary>Connect Clipswise</summary><form id="connect"><input name="url" type="url" placeholder="Clipswise HTTPS address" required><input name="email" type="email" placeholder="Email" required><input name="password" type="password" placeholder="Password" required><button>Connect account</button></form></details>
 <script>
 async function send(path,data,button){button.disabled=true;monthView.hidden=true;out.textContent='Working…';try{const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Jarvis':'__TOKEN__'},body:JSON.stringify(data)});out.textContent=await r.text();if(r.ok&&path==='/run'&&out.textContent==='Jarvis Calendar'){monthView.src='/calendar';monthView.hidden=false}}catch(e){out.textContent=e.message}finally{button.disabled=false}}
@@ -13,22 +13,45 @@ check.onclick=()=>send('/run',{prompt:'Learning status'},check);
 settings.onsubmit=e=>{e.preventDefault();const key=settings.elements.key.value;settings.elements.key.value='';send('/settings',{key,search:settings.elements.search.checked},e.submitter)};
 const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;
 if(Speech){
-  const mic=new Speech();let enabled=false,armedUntil=0;
-  mic.continuous=true;mic.lang='en-IN';voice.hidden=false;
-  function stop(){enabled=false;armedUntil=0;voice.textContent='Enable Hey Jarvis';mic.abort()}
+  const mic=new Speech(), run=commands.querySelector('button');
+  const wake=/^(?:(?:hey|hay|hi|okay|ok|key)[,\s-]+)?(?:jarvis|jarviss|jarviz|jarivs|jarive|jarves|jervis|jarvises|jar vice)\b[,.:!?\s-]*/i;
+  let enabled=false, single=false, armedUntil=0, active=false;
+  mic.continuous=true;mic.interimResults=true;mic.maxAlternatives=3;mic.lang='en-IN';
+  talk.hidden=false;voice.hidden=false;
+  function stop(){
+    enabled=false;single=false;armedUntil=0;
+    voice.textContent='Enable Hey Jarvis';mic.abort();
+  }
+  function start(){
+    if(active)return;
+    try{mic.start();active=true}
+    catch(e){if(e.name!=='InvalidStateError'){stop();listenStatus.textContent=e.message}}
+  }
   mic.onresult=e=>{
     for(let i=e.resultIndex;i<e.results.length;i++){
-      if(!e.results[i].isFinal||commands.querySelector('button').disabled)continue;
-      const heard=e.results[i][0].transcript.trim(),wake=/^hey[, ]+jarvi[sz]\b[,.!? ]*/i;
-      if(!wake.test(heard)&&Date.now()>armedUntil)continue;
+      const result=e.results[i], options=Array.from(result,a=>a.transcript.trim());
+      const heard=options.find(t=>wake.test(t))||options[0]||'';
+      heardText.textContent='Heard: '+heard;
+      if(!result.isFinal||run.disabled||(!enabled&&!single))continue;
+      if(!single&&!wake.test(heard)&&Date.now()>armedUntil){
+        listenStatus.textContent='Waiting for “Hey Jarvis”. Or click Speak one command.';continue;
+      }
       const command=heard.replace(wake,'').trim().replace(/[.!?]$/,'');
-      if(!command){armedUntil=Date.now()+8000;listenStatus.textContent='Listening for a task…';continue}
-      armedUntil=0;promptBox.value=command;commands.requestSubmit(commands.querySelector('button'));
-      listenStatus.textContent='Listening for Hey Jarvis';break;
+      if(!command){armedUntil=Date.now()+10000;listenStatus.textContent='Say the task now';continue}
+      armedUntil=0;single=false;promptBox.value=command;commands.requestSubmit(run);
+      listenStatus.textContent=enabled?'Listening for Hey Jarvis':'Listening off';
+      if(!enabled)mic.stop();
     }
   };
-  mic.onend=()=>{if(enabled)setTimeout(()=>{if(enabled)try{mic.start()}catch{}},500)};
-  mic.onerror=e=>{if(e.error!=='no-speech'&&e.error!=='aborted'){stop();listenStatus.textContent='Microphone: '+e.error}};
-  voice.onclick=()=>{if(enabled){stop();listenStatus.textContent='Listening off'}else{enabled=true;voice.textContent='Stop listening';listenStatus.textContent='Listening for Hey Jarvis';mic.start()}};
+  mic.onend=()=>{active=false;if(enabled||single)setTimeout(()=>{if(enabled||single)start()},500)};
+  mic.onerror=e=>{
+    if(e.error==='aborted')return;
+    if(e.error==='no-speech'){single=false;listenStatus.textContent='No speech heard. Check your microphone or try Speak one command.';return}
+    stop();listenStatus.textContent='Voice recognition: '+e.error+'. Check microphone access in Chrome or type your command.';
+  };
+  voice.onclick=()=>{if(enabled){stop();listenStatus.textContent='Listening off'}else{
+    enabled=true;voice.textContent='Stop listening';listenStatus.textContent='Listening for Hey Jarvis';start()
+  }};
+  talk.onclick=()=>{single=true;heardText.textContent='';listenStatus.textContent='Say one command, for example “open calendar”.';start()};
 }else{listenStatus.textContent='Voice unavailable in this browser. Try Chrome.'}
 </script></html>
